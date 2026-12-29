@@ -1,19 +1,55 @@
 const $ = (id) => document.getElementById(id);
-const SERVICE = 0xfff0, NOTIFY = 0xfff1, WRITE = 0xfff2;
-let link = null, proto = null, log = [], last = null;
+// Bluefy (iPhone) rejects short numeric UUIDs, so use the full strings everywhere.
+const uuid = (n) => '0000' + n + '-0000-1000-8000-00805f9b34fb';
+const SERVICE = uuid('fff0'), NOTIFY = uuid('fff1'), WRITE = uuid('fff2');
+const VERSION = '2';
+let link = null, proto = null, log = [], last = null, step = '', wide = false;
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
 const say = (t) => { $('msg').textContent = t || ''; $('msg').hidden = !t; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const at = (s) => { step = s; log.push('# ' + s); };
+const drop = (device) => { try { device.gatt.disconnect(); } catch { /* already gone */ } };
+// Bluefy may throw a plain string, a number or nothing instead of an Error.
+const why = (e) => {
+  if (e === undefined || e === null) return 'no details';
+  if (typeof e !== 'object') return String(e);
+  const t = [e.name, e.message].filter(Boolean).join(': ');
+  if (t) return t;
+  try { return JSON.stringify(e); } catch { return String(e); }
+};
+
+async function pick() {
+  const named = { filters: [{ namePrefix: 'DL-' }, { services: [SERVICE] }], optionalServices: [SERVICE] };
+  const all = { acceptAllDevices: true, optionalServices: [SERVICE] };
+  at(wide ? 'choose (all)' : 'choose');
+  const t = Date.now();
+  try { return await navigator.bluetooth.requestDevice(wide ? all : named); } catch (e) {
+    const used = wide;
+    if (!(e && e.name === 'NotFoundError')) wide = true;
+    // An instant failure is the browser refusing the filter, not a person closing the list.
+    if (used || !wide || Date.now() - t > 700) throw e;
+    log.push('! ' + why(e)); at('choose (all)');
+    return navigator.bluetooth.requestDevice(all);
+  }
+}
+
+async function retry(fn, times = 3) {
+  for (let i = 1; ; i++) try { return await fn(); } catch (e) { if (i >= times) throw e; log.push('! ' + why(e)); await wait(600); }
+}
 
 async function open() {
-  // Not every phone reports the service in its advertisement, so match the name too.
-  const device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'DL-' }, { services: [SERVICE] }], optionalServices: [SERVICE] });
-  say('מתחבר ל-' + device.name + '...');
-  const l = { device, name: device.name, onData: null };
+  const device = await pick();
+  const name = device.name || 'BMS';
+  say('מתחבר ל-' + name + '...');
+  const l = { device, name, onData: null };
   try {
-    const service = await (await device.gatt.connect()).getPrimaryService(SERVICE);
+    at('connect');
+    const server = await retry(async () => (await device.gatt.connect()) || device.gatt);
+    at('service');
+    const service = await retry(() => server.getPrimaryService(SERVICE));
+    at('characteristics');
     l.tx = await service.getCharacteristic(WRITE);
     const rx = await service.getCharacteristic(NOTIFY);
     rx.addEventListener('characteristicvaluechanged', (e) => {
@@ -21,10 +57,19 @@ async function open() {
       log.push('< ' + hex(b));
       if (l.onData) l.onData(b);
     });
-    await rx.startNotifications();
-  } catch (e) { device.gatt.disconnect(); throw e; }
+    at('notifications');
+    await retry(() => rx.startNotifications());
+    await wait(300);
+  } catch (e) { drop(device); throw e; }
   device.addEventListener('gattserverdisconnected', () => { if (link === l) { link = null; say('החיבור ל-BMS נותק. הנתונים על המסך הם מהקריאה האחרונה.'); } });
   return l;
+}
+
+async function send(l, frame) {
+  const p = l.tx.properties || {};
+  const quick = l.tx.writeValueWithoutResponse && (p.writeWithoutResponse || !p.write);
+  if (!quick) return l.tx.writeValue(frame);
+  try { await l.tx.writeValueWithoutResponse(frame); } catch (e) { log.push('! ' + why(e)); await l.tx.writeValue(frame); }
 }
 
 function ask(l, frame, onPiece, ms = 1500) {
@@ -33,8 +78,7 @@ function ask(l, frame, onPiece, ms = 1500) {
     const timer = setTimeout(() => end(null), ms);
     l.onData = (b) => { const v = onPiece(b); if (v) end(v); };
     log.push('> ' + hex(frame));
-    const p = l.tx.properties.writeWithoutResponse ? l.tx.writeValueWithoutResponse(frame) : l.tx.writeValue(frame);
-    p.catch((e) => { clearTimeout(timer); l.onData = null; reject(e); });
+    send(l, frame).catch((e) => { clearTimeout(timer); l.onData = null; reject(e); });
   });
 }
 
@@ -101,12 +145,16 @@ function show(d) {
   v.hidden = false; $('after').hidden = false; $('refresh').hidden = !link;
 }
 
+const STEPS = { choose: 'בחירת המכשיר', 'choose (all)': 'בחירת המכשיר', connect: 'חיבור', service: 'איתור השירות', characteristics: 'איתור הערוצים', notifications: 'הפעלת הקבלה', read: 'קריאת נתונים' };
 async function run(fn) {
   document.querySelectorAll('button').forEach((b) => { b.disabled = true; });
   try { await fn(); } catch (e) {
-    log.push('! ' + e.name + ': ' + e.message);
+    const name = e && e.name, detail = why(e);
+    log.push('! ' + detail);
     $('after').hidden = false; $('refresh').hidden = !link;
-    say(e.name === 'NotFoundError' ? 'לא נבחר BMS. אם הוא לא מופיע ברשימה: ודאו שהוא מחובר לסוללה וער, ושהאפליקציה המקורית סגורה.' : e.name === 'Error' ? e.message : 'החיבור נכשל. סגרו את האפליקציה המקורית של Daly, התקרבו ונסו שוב.\n(' + e.message + ')');
+    if (name === 'Error' && /[א-ת]/.test(e.message)) say(e.message);
+    else if (step.startsWith('choose')) say('לא נבחר BMS. לחצו שוב על "חיבור ל-BMS"' + (wide ? ', ובחרו ברשימה את המכשיר ששמו מתחיל ב-DL.' : '. אם הוא לא מופיע ברשימה: ודאו שהוא מחובר לסוללה וער, ושהאפליקציה המקורית סגורה.') + '\n(' + detail + ')');
+    else say('החיבור נכשל בשלב: ' + (STEPS[step] || step) + '. סגרו את האפליקציה המקורית של Daly ונסו שוב.\n(' + detail + ')');
   }
   document.querySelectorAll('button').forEach((b) => { b.disabled = false; });
 }
@@ -114,21 +162,21 @@ async function run(fn) {
 $('connect').onclick = () => {
   if (!navigator.bluetooth) return say(/iPhone|iPad/.test(navigator.userAgent) ? 'Safari לא תומך ב-Bluetooth. פתחו את הדף הזה באפליקציה החינמית Bluefy.' : 'הדפדפן הזה לא תומך ב-Bluetooth. פתחו את הדף ב-Chrome.');
   run(async () => {
-    if (link) { const old = link; link = null; old.device.gatt.disconnect(); }
-    log = []; last = null; $('view').hidden = true;
+    if (link) { const old = link; link = null; drop(old.device); }
+    log = []; last = null; $('report').hidden = true; $('view').hidden = true;
     const l = await open();
-    say('קורא נתונים...');
-    try { proto = await detect(l); } catch (e) { l.device.gatt.disconnect(); throw e; }
+    say('קורא נתונים...'); at('read');
+    try { proto = await detect(l); } catch (e) { drop(l.device); throw e; }
     link = l;
     await readAll();
   });
 };
-$('refresh').onclick = () => link ? run(() => { say('קורא נתונים...'); return readAll(); }) : say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".');
+$('refresh').onclick = () => link ? run(() => { say('קורא נתונים...'); at('read'); return readAll(); }) : say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".');
 $('demo').onclick = () => {
-  if (link) { const old = link; link = null; old.device.gatt.disconnect(); }
+  if (link) { const old = link; link = null; drop(old.device); }
   log = ['demo']; show(SAMPLES.demo()); say('אלה נתוני הדגמה, לא BMS אמיתי.');
 };
 $('copy').onclick = async () => {
-  const text = 'Daly BMS report\n' + navigator.userAgent + '\n' + (last ? last.name + ' ' + last.proto : 'no data') + '\n' + log.join('\n');
-  try { await navigator.clipboard.writeText(text); say('הדוח הועתק. אפשר להדביק אותו בהודעה.'); } catch { say('ההעתקה נכשלה בדפדפן הזה.'); }
+  const text = 'Daly BMS report v' + VERSION + '\n' + navigator.userAgent + '\n' + (last ? last.name + ' ' + last.proto : 'no data') + '\n' + log.join('\n');
+  try { await navigator.clipboard.writeText(text); say('הדוח הועתק. אפשר להדביק אותו בהודעה.'); } catch { $('report').textContent = text; $('report').hidden = false; say('ההעתקה האוטומטית לא עובדת כאן. הדוח מופיע למטה: אפשר לצלם מסך או לסמן ולהעתיק.'); }
 };
