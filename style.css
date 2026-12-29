@@ -1,0 +1,21 @@
+:root{--bg:#f3f4f6;--card:#fff;--text:#16181d;--sub:#5b616e;--line:#e2e5ea;--main:#c81e2b;--ok:#13713c;--warn:#8f4d00;--warnbg:#fff3dc;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#121417;--card:#1d2025;--text:#f1f2f4;--sub:#a5abb7;--line:#30343c;--ok:#5fd08d;--warn:#ffc56b;--warnbg:#3a2c12}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,"Segoe UI",Arial,sans-serif}
+main{max-width:560px;margin:auto;padding:20px 16px 48px}
+h1{font-size:24px;margin:0}h2{font-size:17px;margin:0 0 6px}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px}
+.tag{font-size:13px;color:var(--ok);border:1px solid;border-radius:20px;padding:2px 10px;white-space:nowrap}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+button{font:inherit;font-weight:600;width:100%;min-height:52px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--text);margin-bottom:10px;cursor:pointer}
+button.main{background:var(--main);border-color:var(--main);color:#fff;font-size:18px}
+button:disabled{opacity:.6}button:focus-visible{outline:3px solid #4b8dff;outline-offset:2px}
+.msg{background:var(--warnbg);color:var(--warn);border-radius:12px;padding:12px 14px;margin-bottom:12px;white-space:pre-line}
+.sub{color:var(--sub);font-size:14px;margin:0}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:14px}.big b{display:block;font-size:26px;line-height:1.2}
+.row{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}.row b{white-space:nowrap}
+.cells{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.cells div{border:1px solid var(--line);border-radius:10px;text-align:center;padding:6px 2px}
+.cells small{display:block;color:var(--sub);font-size:12px}
+.num{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums;display:inline-block}

@@ -1,0 +1,8 @@
+# Public repo: everything is ignored except the files the page needs.
+*
+!.gitignore
+!index.html
+!style.css
+!app.js
+!daly.js
+!samples.js
