@@ -24,7 +24,8 @@
   }
 
   // Safe limits for 4.2 V NMC cells (D2 protocol only): register -> the only value allowed.
-  const FIX = { 0x8b: 4150, 0x8c: 4200, 0x81: 3600 };
+  // The BMS itself sets the high-cell warning (0x8b) to 100 mV below 0x8c.
+  const FIX = { 0x81: 3600, 0x8c: 4200 };
   const RESTART = 0xf0;
   function writeFrame(reg) {
     const value = reg === RESTART ? 1 : FIX[reg];

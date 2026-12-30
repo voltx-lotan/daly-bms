@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 // Bluefy (iPhone) rejects short numeric UUIDs, so use the full strings everywhere.
 const uuid = (n) => '0000' + n + '-0000-1000-8000-00805f9b34fb';
 const SERVICE = uuid('fff0'), NOTIFY = uuid('fff1'), WRITE = uuid('fff2');
-const VERSION = '3';
+const VERSION = '4';
 let link = null, proto = null, log = [], last = null, step = '', wide = false;
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
@@ -111,10 +111,10 @@ async function fix() {
   const before = await readBlocks(l, 'D2', p.status), old = await readBlocks(l, 'D2', p.settings);
   if (!Daly.canFix(proto, before, old)) { await readAll(); say('המצב השתנה, אז לא שיניתי כלום.'); return; }
   say('מתקן...'); at('write');
-  for (const reg of Object.keys(Daly.FIX)) { await writeReg(l, +reg); await wait(300); }
+  for (const reg of Object.keys(Daly.FIX)) if (old[reg] !== Daly.FIX[reg]) { await writeReg(l, +reg); await wait(300); }
   const now = await readBlocks(l, 'D2', p.settings);
   if (!now) throw new Error('לא הצלחתי לוודא שהתיקון נשמר. לחצו "קריאה מחדש" ושלחו את הדוח.');
-  if (Object.keys(Daly.FIX).some((r) => now[r] !== Daly.FIX[r])) { await readAll(); throw new Error('ה-BMS לא שמר את כל הערכים. אל תטעינו, ושלחו את דוח הבדיקה.'); }
+  if (Object.keys(Daly.FIX).some((r) => now[r] !== Daly.FIX[r]) || now[0x8b] >= now[0x8c]) { await readAll(); throw new Error('ה-BMS לא שמר את כל הערכים. אל תטעינו, ושלחו את דוח הבדיקה.'); }
   await wait(3000);
   let st = await readBlocks(l, 'D2', p.status);
   if (!st || Daly.canFix('D2', st, now)) {
