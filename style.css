@@ -20,3 +20,4 @@ button:disabled{opacity:.6}button:focus-visible{outline:3px solid #4b8dff;outlin
 .cells small{display:block;color:var(--sub);font-size:12px}
 .num{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums;display:inline-block}
 pre{direction:ltr;text-align:left;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.fault{margin:4px 0;color:var(--warn);font-weight:600}

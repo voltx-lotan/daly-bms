@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 // Bluefy (iPhone) rejects short numeric UUIDs, so use the full strings everywhere.
 const uuid = (n) => '0000' + n + '-0000-1000-8000-00805f9b34fb';
 const SERVICE = uuid('fff0'), NOTIFY = uuid('fff1'), WRITE = uuid('fff2');
-const VERSION = '2';
+const VERSION = '3';
 let link = null, proto = null, log = [], last = null, step = '', wide = false;
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
@@ -39,8 +39,9 @@ async function retry(fn, times = 3) {
   for (let i = 1; ; i++) try { return await fn(); } catch (e) { if (i >= times) throw e; log.push('! ' + why(e)); await wait(600); }
 }
 
-async function open() {
-  const device = await pick();
+const open = async () => attach(await pick());
+
+async function attach(device) {
   const name = device.name || 'BMS';
   say('מתחבר ל-' + name + '...');
   const l = { device, name, onData: null };
@@ -97,6 +98,38 @@ async function readBlocks(l, name, blocks, regs = {}) {
   return regs;
 }
 
+async function writeReg(l, reg) {
+  const frame = Daly.writeFrame(reg), want = hex(frame);
+  let got = '';
+  // The BMS answers a write by repeating the same frame.
+  return ask(l, frame, (b) => { got += (got ? ' ' : '') + hex(b); return got.includes(want); });
+}
+
+async function fix() {
+  say('בודק שוב לפני התיקון...'); at('read');
+  const p = Daly.PROTOCOLS.D2, l = link;
+  const before = await readBlocks(l, 'D2', p.status), old = await readBlocks(l, 'D2', p.settings);
+  if (!Daly.canFix(proto, before, old)) { await readAll(); say('המצב השתנה, אז לא שיניתי כלום.'); return; }
+  say('מתקן...'); at('write');
+  for (const reg of Object.keys(Daly.FIX)) { await writeReg(l, +reg); await wait(300); }
+  const now = await readBlocks(l, 'D2', p.settings);
+  if (!now) throw new Error('לא הצלחתי לוודא שהתיקון נשמר. לחצו "קריאה מחדש" ושלחו את הדוח.');
+  if (Object.keys(Daly.FIX).some((r) => now[r] !== Daly.FIX[r])) { await readAll(); throw new Error('ה-BMS לא שמר את כל הערכים. אל תטעינו, ושלחו את דוח הבדיקה.'); }
+  await wait(3000);
+  let st = await readBlocks(l, 'D2', p.status);
+  if (!st || Daly.canFix('D2', st, now)) {
+    say('הערכים נשמרו. מפעיל את ה-BMS מחדש, זה לוקח עד חצי דקה...'); at('restart');
+    link = null;
+    await writeReg(l, Daly.RESTART).catch((e) => log.push('! ' + why(e)));
+    await wait(1000); drop(l.device); await wait(5000);
+    try { link = await retry(() => attach(l.device), 4); } catch (e) { log.push('! ' + why(e)); throw new Error('הערכים נשמרו וה-BMS הופעל מחדש. לחצו שוב על "חיבור ל-BMS" כדי לראות אם הטעינה נפתחה.'); }
+    at('read');
+  }
+  await readAll();
+  const s = last.status && Daly.decodeStatus('D2', last.status);
+  if (s) say(s.charge ? 'הטעינה נפתחה. אפשר לחבר מטען NMC של ' + (s.cells.length * 4.2).toFixed(0) + 'V.' : 'הערכים נשמרו, אבל הטעינה עדיין חסומה. לחצו "העתקת דוח בדיקה" ושלחו אותו.');
+}
+
 async function detect(l) {
   for (const name of ['D2', 'P81']) if (await readBlocks(l, name, Daly.PROTOCOLS[name].status)) return name;
   if (await ask(l, Daly.a5Probe(), (b) => b[0] === 0xa5)) throw new Error('זה דגם Daly עם פרוטוקול ישן (A5). הגרסה הזאת עוד לא תומכת בו.');
@@ -136,16 +169,19 @@ function show(d) {
     row(f, 'טעינה', s.charge ? 'פתוחה' : 'חסומה'); row(f, 'פריקה', s.discharge ? 'פתוחה' : 'חסומה');
     row(f, 'איזון', s.balancing ? 'פעיל' : 'לא פעיל'); row(f, 'קיבולת נותרת', s.remaining.toFixed(1), 'Ah'); row(f, 'מחזורי טעינה', String(s.cycles));
     s.temps.forEach((t, i) => row(f, 'חיישן טמפרטורה ' + (i + 1), t === null ? 'לא מחובר' : String(t), t === null ? '' : '°C'));
-    row(f, 'התראות', s.faults.some(Boolean) ? 'יש (קוד ' + s.faults.map((x) => x.toString(16).padStart(4, '0')).join('-') + ')' : 'אין');
+    const names = Daly.faultNames(d.proto, s.faults);
+    row(f, 'התראות', names.length ? '' : 'אין', '');
+    names.forEach((t) => f.append(el('p', 'fault', t)));
     const c = card('תאים (' + s.cells.length + ')'), cg = el('div', 'cells');
     s.cells.forEach((x, i) => { const q = el('div'); q.append(el('small', '', 'תא ' + (i + 1)), el('span', 'num', x.toFixed(3))); cg.append(q); });
     c.append(cg);
   }
   if (d.settings) for (const g of Daly.decodeSettings(d.proto, d.settings)) { const c = card(g.title); g.rows.forEach((r) => row(c, r.label, r.text[0], r.text[1])); }
+  $('ask').hidden = true; $('fix').hidden = !(link && Daly.canFix(d.proto, d.status, d.settings));
   v.hidden = false; $('after').hidden = false; $('refresh').hidden = !link;
 }
 
-const STEPS = { choose: 'בחירת המכשיר', 'choose (all)': 'בחירת המכשיר', connect: 'חיבור', service: 'איתור השירות', characteristics: 'איתור הערוצים', notifications: 'הפעלת הקבלה', read: 'קריאת נתונים' };
+const STEPS = { choose: 'בחירת המכשיר', 'choose (all)': 'בחירת המכשיר', connect: 'חיבור', service: 'איתור השירות', characteristics: 'איתור הערוצים', notifications: 'הפעלת הקבלה', read: 'קריאת נתונים', write: 'כתיבת התיקון', restart: 'הפעלה מחדש' };
 async function run(fn) {
   document.querySelectorAll('button').forEach((b) => { b.disabled = true; });
   try { await fn(); } catch (e) {
@@ -163,7 +199,7 @@ $('connect').onclick = () => {
   if (!navigator.bluetooth) return say(/iPhone|iPad/.test(navigator.userAgent) ? 'Safari לא תומך ב-Bluetooth. פתחו את הדף הזה באפליקציה החינמית Bluefy.' : 'הדפדפן הזה לא תומך ב-Bluetooth. פתחו את הדף ב-Chrome.');
   run(async () => {
     if (link) { const old = link; link = null; drop(old.device); }
-    log = []; last = null; $('report').hidden = true; $('view').hidden = true;
+    log = []; last = null; $('report').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true;
     const l = await open();
     say('קורא נתונים...'); at('read');
     try { proto = await detect(l); } catch (e) { drop(l.device); throw e; }
@@ -172,6 +208,9 @@ $('connect').onclick = () => {
   });
 };
 $('refresh').onclick = () => link ? run(() => { say('קורא נתונים...'); at('read'); return readAll(); }) : say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".');
+$('fix').onclick = () => { $('ask').hidden = false; $('fix').hidden = true; };
+$('no').onclick = () => { $('ask').hidden = true; $('fix').hidden = false; };
+$('yes').onclick = () => { $('ask').hidden = true; if (link) run(fix); else say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".'); };
 $('demo').onclick = () => {
   if (link) { const old = link; link = null; drop(old.device); }
   log = ['demo']; show(SAMPLES.demo()); say('אלה נתוני הדגמה, לא BMS אמיתי.');

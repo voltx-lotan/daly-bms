@@ -1,4 +1,4 @@
-// Daly BMS protocol, READ ONLY: this file can only build "read registers" frames (0x03).
+// Daly BMS protocol. Besides reads (0x03) it can only write the exact values in FIX, nothing else.
 // Register addresses: github.com/syssi/esphome-daly-bms (Apache-2.0), docs/protocol-register-map.md
 (function (root) {
   'use strict';
@@ -20,6 +20,16 @@
   function readFrame(address, start, count) {
     const f = [address, 0x03, start >> 8, start & 255, count >> 8, count & 255];
     const c = crc16(f);
+    return Uint8Array.from([...f, c & 255, c >> 8]);
+  }
+
+  // Safe limits for 4.2 V NMC cells (D2 protocol only): register -> the only value allowed.
+  const FIX = { 0x8b: 4150, 0x8c: 4200, 0x81: 3600 };
+  const RESTART = 0xf0;
+  function writeFrame(reg) {
+    const value = reg === RESTART ? 1 : FIX[reg];
+    if (value === undefined) throw new Error('register not allowed');
+    const f = [0xd2, 0x06, reg >> 8, reg & 255, value >> 8, value & 255], c = crc16(f);
     return Uint8Array.from([...f, c & 255, c >> 8]);
   }
 
@@ -126,6 +136,34 @@
     };
   }
 
+  // Alarm names by bit, D2 byte order. P81 has the two bytes swapped.
+  const lv = (t) => [t + ' (אזהרה)', t];
+  const FAULTS = [
+    ['מתח תא גבוה מדי', 'מתח תא נמוך מדי', 'מתח כולל גבוה מדי', 'מתח כולל נמוך מדי', 'חם מדי לטעינה', 'קר מדי לטעינה', 'חם מדי לפריקה', 'קר מדי לפריקה'].flatMap(lv),
+    ['זרם טעינה גבוה מדי', 'זרם פריקה גבוה מדי', 'אחוז טעינה גבוה מדי', 'אחוז טעינה נמוך מדי', 'הפרש מתח בין תאים', 'הפרש טמפרטורה'].flatMap(lv),
+    ['רכיב הטעינה חם (אזהרה)', 'רכיב הפריקה חם (אזהרה)', 'תקלת חיישן ברכיב הטעינה', 'תקלת חיישן ברכיב הפריקה', 'רכיב הטעינה תקוע', 'רכיב הפריקה תקוע', 'תקלה במעגל הטעינה', 'תקלה במעגל הפריקה',
+      'תקלת שבב מדידה', 'תא לא נמדד', 'חיישן טמפרטורה לא נקלט', 'תקלת זיכרון', 'תקלת שעון', 'טעינה מקדימה נכשלה', 'תקלת תקשורת', 'תקלת תקשורת פנימית'],
+    [],
+  ];
+  function faultNames(proto, faults) {
+    const out = [];
+    faults.forEach((x, i) => {
+      const v = proto === 'D2' ? x : ((x & 255) << 8) | (x >> 8);
+      for (let b = 0; b < 16; b++) if (v & (1 << b)) out.push(FAULTS[i][b] || 'קוד ' + (i + 1) + '.' + b);
+    });
+    // Drop a warning when the same alarm is already at the higher level.
+    return out.filter((t) => !out.includes(t.replace(' (אזהרה)', '')) || !t.includes(' (אזהרה)'));
+  }
+
+  // True only for the case the fix is for: charging blocked by a high-cell alarm although no cell is high.
+  function canFix(proto, st, se) {
+    if (proto !== 'D2' || !st || !se || se[0x89] !== 1) return false;
+    const s = decodeStatus(proto, st);
+    return !s.charge && (s.faults[0] & 3) > 0 && Math.abs(s.current) < 1 && s.cells.length > 0
+      && Math.max(...s.cells) < 4.1 && Math.min(...s.cells) > 2.5
+      && s.temps.length > 0 && s.temps.every((t) => t !== null && t >= 0 && t <= 45);
+  }
+
   function decodeVersion(proto, r) {
     const [start, n] = PROTOCOLS[proto].version[0];
     const str = (a, k) => {
@@ -136,5 +174,5 @@
     return { software: str(start, n / 2), hardware: str(start + n / 2, n / 2) };
   }
 
-  root.Daly = { PROTOCOLS, crc16, readFrame, a5Probe, Assembler, toRegisters, decodeSettings, decodeStatus, decodeVersion };
+  root.Daly = { PROTOCOLS, crc16, readFrame, writeFrame, FIX, RESTART, faultNames, canFix, a5Probe, Assembler, toRegisters, decodeSettings, decodeStatus, decodeVersion };
 })(typeof window === 'undefined' ? globalThis : window);
