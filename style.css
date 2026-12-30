@@ -21,3 +21,13 @@ button:disabled{opacity:.6}button:focus-visible{outline:3px solid #4b8dff;outlin
 .num{direction:ltr;unicode-bidi:isolate;font-variant-numeric:tabular-nums;display:inline-block}
 pre{direction:ltr;text-align:left;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
 .fault{margin:4px 0;color:var(--warn);font-weight:600}
+button.tap{min-height:48px;border:0;border-top:1px solid var(--line);border-radius:0;background:none;margin:0;font-weight:400;text-align:start;align-items:center}
+button.tap b span{text-decoration:underline dotted;text-underline-offset:5px}
+.changed{color:var(--warn)}
+.edit{border:2px solid #4b8dff;border-radius:12px;padding:12px;margin:8px 0}
+.edit label{display:block;font-weight:600;margin-bottom:6px}
+.edit input,.edit select{font:inherit;font-size:20px;width:100%;min-height:48px;padding:6px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--text)}
+.edit input{direction:ltr;text-align:left}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}.two button{margin:0}
+.change{padding:10px 0;border-top:1px solid var(--line)}.change>span,.change>b{display:block}
+#bar{position:sticky;bottom:0;background:var(--bg);padding:10px 0 calc(4px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}

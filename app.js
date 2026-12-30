@@ -2,8 +2,8 @@ const $ = (id) => document.getElementById(id);
 // Bluefy (iPhone) rejects short numeric UUIDs, so use the full strings everywhere.
 const uuid = (n) => '0000' + n + '-0000-1000-8000-00805f9b34fb';
 const SERVICE = uuid('fff0'), NOTIFY = uuid('fff1'), WRITE = uuid('fff2');
-const VERSION = '4';
-let link = null, proto = null, log = [], last = null, step = '', wide = false;
+const VERSION = '5';
+let link = null, proto = null, log = [], last = null, step = '', wide = false, pending = {}, editing = null;
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
 const say = (t) => { $('msg').textContent = t || ''; $('msg').hidden = !t; };
@@ -98,8 +98,8 @@ async function readBlocks(l, name, blocks, regs = {}) {
   return regs;
 }
 
-async function writeReg(l, reg) {
-  const frame = Daly.writeFrame(reg), want = hex(frame);
+async function writeReg(l, reg, value) {
+  const frame = Daly.writeFrame(reg, value), want = hex(frame);
   let got = '';
   // The BMS answers a write by repeating the same frame.
   return ask(l, frame, (b) => { got += (got ? ' ' : '') + hex(b); return got.includes(want); });
@@ -111,7 +111,7 @@ async function fix() {
   const before = await readBlocks(l, 'D2', p.status), old = await readBlocks(l, 'D2', p.settings);
   if (!Daly.canFix(proto, before, old)) { await readAll(); say('המצב השתנה, אז לא שיניתי כלום.'); return; }
   say('מתקן...'); at('write');
-  for (const reg of Object.keys(Daly.FIX)) if (old[reg] !== Daly.FIX[reg]) { await writeReg(l, +reg); await wait(300); }
+  for (const reg of Object.keys(Daly.FIX)) if (old[reg] !== Daly.FIX[reg]) { await writeReg(l, +reg, Daly.FIX[reg]); await wait(300); }
   const now = await readBlocks(l, 'D2', p.settings);
   if (!now) throw new Error('לא הצלחתי לוודא שהתיקון נשמר. לחצו "קריאה מחדש" ושלחו את הדוח.');
   if (Object.keys(Daly.FIX).some((r) => now[r] !== Daly.FIX[r]) || now[0x8b] >= now[0x8c]) { await readAll(); throw new Error('ה-BMS לא שמר את כל הערכים. אל תטעינו, ושלחו את דוח הבדיקה.'); }
@@ -120,7 +120,7 @@ async function fix() {
   if (!st || Daly.canFix('D2', st, now)) {
     say('הערכים נשמרו. מפעיל את ה-BMS מחדש, זה לוקח עד חצי דקה...'); at('restart');
     link = null;
-    await writeReg(l, Daly.RESTART).catch((e) => log.push('! ' + why(e)));
+    await writeReg(l, Daly.RESTART, 1).catch((e) => log.push('! ' + why(e)));
     await wait(1000); drop(l.device); await wait(5000);
     try { link = await retry(() => attach(l.device), 4); } catch (e) { log.push('! ' + why(e)); throw new Error('הערכים נשמרו וה-BMS הופעל מחדש. לחצו שוב על "חיבור ל-BMS" כדי לראות אם הטעינה נפתחה.'); }
     at('read');
@@ -136,6 +136,34 @@ async function detect(l) {
   throw new Error('ה-BMS התחבר אבל לא ענה. העתיקו את דוח הבדיקה ושלחו אותו.');
 }
 
+// Writes the pending changes, reads everything back and reports what the BMS really holds.
+async function save() {
+  const p = Daly.PROTOCOLS.D2, l = link, changes = { ...pending };
+  say('בודק שוב לפני השמירה...'); at('read');
+  const status = await readBlocks(l, 'D2', p.status), base = await readBlocks(l, 'D2', p.settings);
+  if (!status || !base) throw new Error('הקריאה לפני השמירה נכשלה, אז לא שיניתי כלום. נסו שוב.');
+  const stop = Daly.blockers(base, changes, status);
+  if (stop.length) throw new Error('לא שיניתי כלום: ' + stop[0]);
+  const target = { ...base, ...changes }, mine = (r) => r in changes;
+  // SOC and the switches move by themselves, so only follow them when the user changed them.
+  const follow = Daly.ORDER.filter((r) => mine(r) || ![0xa7, 0xa5, 0xa6].includes(r));
+  let now = base;
+  for (let pass = 0; pass < 2; pass++) {
+    say('שומר...'); at('write');
+    // The second pass puts back values the BMS moved by itself while saving.
+    for (const r of follow) if (now[r] !== target[r] && Daly.inRange(r, target[r])) { await writeReg(l, r, target[r]); await wait(300); }
+    now = await readBlocks(l, 'D2', p.settings);
+    if (!now) throw new Error('הערכים נשלחו, אבל לא הצלחתי לוודא שנשמרו. לחצו "קריאה מחדש" ובדקו אותם לפני שימוש.');
+    if (follow.every((r) => now[r] === target[r])) break;
+  }
+  pending = {}; editing = null;
+  await readAll();
+  const line = (r) => Daly.INFO[r].label + ': ' + Daly.textOf(r, now[r]);
+  const failed = follow.filter((r) => mine(r) && now[r] !== target[r]), moved = follow.filter((r) => !mine(r) && now[r] !== base[r]);
+  say((failed.length ? 'לא כל הערכים נשמרו כמו שביקשתם. ב-BMS רשום עכשיו:\n' + failed.map(line).join('\n') : 'כל השינויים נשמרו ואומתו.')
+    + (moved.length ? '\nה-BMS שינה בעצמו גם:\n' + moved.map(line).join('\n') : ''));
+}
+
 async function readAll() {
   const p = Daly.PROTOCOLS[proto];
   const status = await readBlocks(link, proto, p.status);
@@ -144,6 +172,59 @@ async function readAll() {
   if (!status && !settings) throw new Error('לא התקבלו נתונים. התקרבו ל-BMS ונסו שוב.');
   show({ name: link.name, proto, status, settings, version });
   say(!settings ? 'ההגדרות לא נקראו. לחצו על "קריאה מחדש".' : !status ? 'נתוני הסוללה לא נקראו. לחצו על "קריאה מחדש".' : '');
+}
+
+const canEdit = () => last && last.proto === 'D2' && last.settings;
+function redraw() { const y = scrollY; show(last); scrollTo(0, y); }
+function setPending(reg, raw) { if (raw === last.settings[reg]) delete pending[reg]; else pending[reg] = raw; }
+
+function editor(reg) {
+  const { fmt, label } = Daly.INFO[reg], [min, max] = Daly.EDIT[reg], raw = reg in pending ? pending[reg] : last.settings[reg];
+  const box = el('form', 'edit'), err = el('p', 'fault'), id = 'e' + reg;
+  const lab = el('label', '', label); lab.htmlFor = id;
+  let input;
+  if (fmt === 'type' || fmt === 'sw') {
+    input = el('select');
+    (fmt === 'sw' ? [1, 0] : [0, 1, 2]).forEach((v) => { const o = el('option', '', Daly.textOf(reg, v)); o.value = v; input.append(o); });
+  } else {
+    input = el('input'); input.type = 'text'; input.autocomplete = 'off';
+    input.inputMode = min < 0 ? 'text' : ['n', 'dmv', 'sec', 'dc', 'c'].includes(fmt) ? 'numeric' : 'decimal';
+  }
+  input.id = id; input.value = Daly.toNum(reg, raw);
+  const ok = el('button', 'main', 'אישור'), no = el('button', '', 'ביטול'); no.type = 'button';
+  err.hidden = true; err.setAttribute('role', 'alert');
+  box.append(lab, input);
+  if (input.tagName === 'INPUT') box.append(el('p', 'sub', 'מותר: ' + min + ' עד ' + max + ' ' + Daly.UNIT[fmt]));
+  const two = el('div', 'two'); two.append(ok, no); box.append(err, two);
+  no.onclick = () => { editing = null; redraw(); };
+  box.onsubmit = (e) => {
+    e.preventDefault();
+    const t = input.value.trim().replace(',', '.'), x = Number(t);
+    if (!/^-?\d+(\.\d+)?$/.test(t) || x < min || x > max) { err.textContent = 'צריך מספר בין ' + min + ' ל-' + max; err.hidden = false; input.focus(); return; }
+    setPending(reg, Daly.toRaw(reg, x)); editing = null; redraw();
+  };
+  return box;
+}
+
+// Sticky bar with the number of changes, and the full old -> new list before saving.
+function drawBar() {
+  const regs = Daly.ORDER.filter((r) => r in pending);
+  $('bar').hidden = !regs.length; $('review').hidden = true; $('view').hidden = !last;
+  $('save').textContent = regs.length === 1 ? 'בדיקת שינוי אחד לפני שמירה' : 'בדיקת ' + regs.length + ' שינויים לפני שמירה';
+}
+function review() {
+  const list = $('changes'), regs = Daly.ORDER.filter((r) => r in pending), stop = Daly.blockers(last.settings, pending, last.status);
+  list.replaceChildren();
+  for (const r of regs) {
+    const q = el('div', 'change'); q.append(el('span', '', Daly.INFO[r].label));
+    const b = el('b'); b.append(el('span', 'sub num', Daly.textOf(r, last.settings[r])), ' ← ', el('span', 'num', Daly.textOf(r, pending[r]))); q.append(b);
+    if (Daly.loosens(r, last.settings[r], pending[r])) q.append(el('p', 'fault', 'שימו לב: השינוי הזה מחליש את ההגנה.'));
+    list.append(q);
+  }
+  stop.forEach((t) => list.append(el('p', 'fault', 'חסום: ' + t)));
+  if (!link) list.append(el('p', 'sub', last.name === 'הדגמה' ? 'זו הדגמה, אין לאן לשמור.' : 'ה-BMS לא מחובר. התחברו שוב כדי לשמור.'));
+  $('confirm').hidden = stop.length > 0 || !link;
+  $('bar').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true; $('tpl').hidden = true; $('review').hidden = false; scrollTo(0, 0);
 }
 
 function show(d) {
@@ -176,7 +257,16 @@ function show(d) {
     s.cells.forEach((x, i) => { const q = el('div'); q.append(el('small', '', 'תא ' + (i + 1)), el('span', 'num', x.toFixed(3))); cg.append(q); });
     c.append(cg);
   }
-  if (d.settings) for (const g of Daly.decodeSettings(d.proto, d.settings)) { const c = card(g.title); g.rows.forEach((r) => row(c, r.label, r.text[0], r.text[1])); }
+  if (d.settings) for (const g of Daly.decodeSettings(d.proto, d.settings)) { const c = card(g.title); g.rows.forEach((r) => {
+    if (!canEdit() || !(r.reg in Daly.EDIT)) return row(c, r.label, r.text[0], r.text[1]);
+    if (editing === r.reg) return c.append(editor(r.reg));
+    const changed = r.reg in pending, b = el('button', 'row tap' + (changed ? ' changed' : '')), t = changed ? Daly.textOf(r.reg, pending[r.reg]) : r.text.join(' ').trim();
+    const val = el('b'); val.append(el('span', /[א-ת]/.test(t) ? '' : 'num', t)); b.append(el('span', '', r.label), val);
+    b.onclick = () => { editing = r.reg; redraw(); const i = $('e' + r.reg); i.focus(); if (i.select) i.select(); };
+    c.append(b);
+  }); }
+  $('tpl').hidden = !canEdit(); drawBar();
+
   $('ask').hidden = true; $('fix').hidden = !(link && Daly.canFix(d.proto, d.status, d.settings));
   v.hidden = false; $('after').hidden = false; $('refresh').hidden = !link;
 }
@@ -190,6 +280,7 @@ async function run(fn) {
     $('after').hidden = false; $('refresh').hidden = !link;
     if (name === 'Error' && /[א-ת]/.test(e.message)) say(e.message);
     else if (step.startsWith('choose')) say('לא נבחר BMS. לחצו שוב על "חיבור ל-BMS"' + (wide ? ', ובחרו ברשימה את המכשיר ששמו מתחיל ב-DL.' : '. אם הוא לא מופיע ברשימה: ודאו שהוא מחובר לסוללה וער, ושהאפליקציה המקורית סגורה.') + '\n(' + detail + ')');
+    else if (step === 'write') say('החיבור נפל באמצע השמירה, וייתכן שרק חלק מהערכים נשמרו. התחברו שוב ובדקו אותם לפני שימוש.\n(' + detail + ')');
     else say('החיבור נכשל בשלב: ' + (STEPS[step] || step) + '. סגרו את האפליקציה המקורית של Daly ונסו שוב.\n(' + detail + ')');
   }
   document.querySelectorAll('button').forEach((b) => { b.disabled = false; });
@@ -199,7 +290,7 @@ $('connect').onclick = () => {
   if (!navigator.bluetooth) return say(/iPhone|iPad/.test(navigator.userAgent) ? 'Safari לא תומך ב-Bluetooth. פתחו את הדף הזה באפליקציה החינמית Bluefy.' : 'הדפדפן הזה לא תומך ב-Bluetooth. פתחו את הדף ב-Chrome.');
   run(async () => {
     if (link) { const old = link; link = null; drop(old.device); }
-    log = []; last = null; $('report').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true;
+    log = []; last = null; $('report').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true; $('tpl').hidden = true; pending = {}; editing = null; $('bar').hidden = true; $('review').hidden = true;
     const l = await open();
     say('קורא נתונים...'); at('read');
     try { proto = await detect(l); } catch (e) { drop(l.device); throw e; }
@@ -211,9 +302,20 @@ $('refresh').onclick = () => link ? run(() => { say('קורא נתונים...');
 $('fix').onclick = () => { $('ask').hidden = false; $('fix').hidden = true; };
 $('no').onclick = () => { $('ask').hidden = true; $('fix').hidden = false; };
 $('yes').onclick = () => { $('ask').hidden = true; if (link) run(fix); else say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".'); };
+$('tpl').onclick = () => {
+  const cells = pending[0x83] || last.settings[0x83], t = Daly.template40tg(cells);
+  for (const r of Object.keys(t)) setPending(+r, t[r]);
+  editing = null; redraw();
+  say(Object.keys(pending).length ? 'התבנית מולאה ל-' + cells + ' תאים, ועוד לא נשמרה. קיבולת וזרמים לא השתנו, בדקו אותם בעצמכם.' : 'ה-BMS כבר מוגדר לפי התבנית.');
+  scrollTo(0, 0);
+};
+$('save').onclick = review;
+$('discard').onclick = () => { pending = {}; editing = null; say(''); redraw(); };
+$('back').onclick = () => { drawBar(); $('tpl').hidden = false; $('fix').hidden = !(link && Daly.canFix(last.proto, last.status, last.settings)); };
+$('confirm').onclick = () => { if (!link) return say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".'); $('review').hidden = true; $('view').hidden = false; $('tpl').hidden = false; scrollTo(0, 0); run(save).then(drawBar); };
 $('demo').onclick = () => {
   if (link) { const old = link; link = null; drop(old.device); }
-  log = ['demo']; show(SAMPLES.demo()); say('אלה נתוני הדגמה, לא BMS אמיתי.');
+  pending = {}; editing = null; log = ['demo']; show(SAMPLES.demo()); say('אלה נתוני הדגמה, לא BMS אמיתי.');
 };
 $('copy').onclick = async () => {
   const text = 'Daly BMS report v' + VERSION + '\n' + navigator.userAgent + '\n' + (last ? last.name + ' ' + last.proto : 'no data') + '\n' + log.join('\n');

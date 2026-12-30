@@ -1,4 +1,5 @@
-// Daly BMS protocol. Besides reads (0x03) it can only write the exact values in FIX, nothing else.
+// Daly BMS protocol. Besides reads (0x03) it can only write the registers in EDIT, within
+// their limits, plus restart. Passwords, calibration and factory reset can not be written.
 // Register addresses: github.com/syssi/esphome-daly-bms (Apache-2.0), docs/protocol-register-map.md
 (function (root) {
   'use strict';
@@ -27,9 +28,9 @@
   // The BMS itself sets the high-cell warning (0x8b) to 100 mV below 0x8c.
   const FIX = { 0x81: 3600, 0x8c: 4200 };
   const RESTART = 0xf0;
-  function writeFrame(reg) {
-    const value = reg === RESTART ? 1 : FIX[reg];
-    if (value === undefined) throw new Error('register not allowed');
+  function writeFrame(reg, value) {
+    const ok = reg === RESTART ? value === 1 : inRange(reg, value);
+    if (!ok) throw new Error('write not allowed');
     const f = [0xd2, 0x06, reg >> 8, reg & 255, value >> 8, value & 255], c = crc16(f);
     return Uint8Array.from([...f, c & 255, c >> 8]);
   }
@@ -156,6 +157,91 @@
     return out.filter((t) => !out.includes(t.replace(' (אזהרה)', '')) || !t.includes(' (אזהרה)'));
   }
 
+  // ---- Editing (D2 only) ----
+  // register -> [min, max] in the unit shown on screen. Anything not listed can not be written.
+  const EDIT = {
+    0x89: [0, 2], 0x83: [3, 32], 0x80: [1, 2000], 0x81: [1.5, 4], 0xa7: [0, 100], 0x8a: [60, 65535],
+    0x8c: [2.2, 4.25], 0x8b: [2.2, 4.25], 0x8e: [1.5, 3.6], 0x8d: [1.5, 3.6],
+    0x90: [6, 136], 0x8f: [6, 136], 0x92: [4, 115], 0x91: [4, 115],
+    0x94: [1, 500], 0x93: [1, 500], 0x96: [1, 500], 0x95: [1, 500],
+    0x98: [30, 65], 0x97: [30, 65], 0x9a: [-30, 20], 0x99: [-30, 20], 0x9c: [30, 80], 0x9b: [30, 80], 0x9e: [-35, 20], 0x9d: [-35, 20],
+    0xa0: [20, 1000], 0x9f: [20, 1000], 0xa2: [2, 40], 0xa1: [2, 40], 0xa3: [1.8, 4.2], 0xa4: [5, 200], 0xa5: [0, 1], 0xa6: [0, 1],
+  };
+  // Type first; every cut-off before its warning, because the BMS moves the warning by itself.
+  const ORDER = [0x89, 0x83, 0x80, 0x81, 0x8c, 0x8b, 0x8e, 0x8d, 0x90, 0x8f, 0x92, 0x91, 0x94, 0x93, 0x96, 0x95, 0x98, 0x97, 0x9a, 0x99, 0x9c, 0x9b, 0x9e, 0x9d, 0xa0, 0x9f, 0xa2, 0xa1, 0xa3, 0xa4, 0x8a, 0xa7, 0xa5, 0xa6];
+  const INFO = { 0x80: { label: 'קיבולת', fmt: 'ah' } };
+  for (const [title, rows] of SETTINGS) for (const [label, reg, , fmt] of rows) INFO[reg] = { label: title === 'סוללה' || title === 'איזון ומתגים' ? label : title + ', ' + label, fmt };
+  const UNIT = { ah: 'Ah', mv: 'V', v: 'V', a: 'A', c: '°C', dc: '°C', pct: '%', sec: 'שניות', dmv: 'mV', n: '', sw: '', type: '' };
+  const SCALE = { ah: 10, mv: 1000, v: 10, pct: 10 };
+
+  function toNum(reg, raw) {
+    const f = INFO[reg].fmt;
+    return f === 'a' ? Math.abs(raw - 30000) / 10 : f === 'c' ? raw - 40 : raw / (SCALE[f] || 1);
+  }
+  function toRaw(reg, x) {
+    const f = INFO[reg].fmt;
+    if (f === 'a') return 30000 + (reg === 0x93 || reg === 0x94 ? -1 : 1) * Math.round(x * 10);
+    return Math.round(f === 'c' ? x + 40 : x * (SCALE[f] || 1));
+  }
+  function inRange(reg, raw) {
+    const r = EDIT[reg];
+    if (!r || !Number.isInteger(raw) || raw < 0 || raw > 0xffff) return false;
+    const x = toNum(reg, raw);
+    return x >= r[0] && x <= r[1] && toRaw(reg, x) === raw;
+  }
+  const textOf = (reg, raw) => (INFO[reg].fmt === 'ah' ? (raw / 10).toFixed(1) + ' Ah' : S[INFO[reg].fmt](raw).join(' ').trim());
+
+  // Limits per chemistry, in volts per cell.
+  const CHEM = [
+    { name: 'LiFePO4', high: [3.45, 3.75], low: [2, 3.1], ref: [3.1, 3.3] },
+    { name: 'NMC', high: [3.8, 4.25], low: [2.5, 3.5], ref: [3.5, 3.8] },
+    { name: 'LTO', high: [2.4, 2.85], low: [1.5, 2.2], ref: [2.2, 2.5] },
+  ];
+
+  // All problems in a full set of settings. Each one names the registers it is about.
+  function problems(s, status) {
+    const out = [], n = (r) => toNum(r, s[r]), bad = (regs, text) => out.push({ regs, text });
+    const t = CHEM[s[0x89]], cells = s[0x83];
+    if (!t) bad([0x89], 'סוג סוללה לא מוכר');
+    else {
+      const span = (reg, r, name) => { if (n(reg) < r[0] || n(reg) > r[1]) bad([reg, 0x89], name + ' חייב להיות ' + r[0] + '-' + r[1] + 'V בתאי ' + t.name); };
+      span(0x8c, t.high, 'ניתוק תא גבוה'); span(0x8e, t.low, 'ניתוק תא נמוך'); span(0x81, t.ref, 'מתח ייחוס');
+      const top = cells * t.high[1], bottom = cells * t.low[0];
+      if (n(0x90) > top + 0.05) bad([0x90, 0x83, 0x89], 'ניתוק מתח כולל גבוה: לכל היותר ' + top.toFixed(1) + 'V ל-' + cells + ' תאי ' + t.name);
+      if (n(0x92) < bottom - 0.05) bad([0x92, 0x83, 0x89], 'ניתוק מתח כולל נמוך: לפחות ' + bottom.toFixed(1) + 'V ל-' + cells + ' תאי ' + t.name);
+      if (s[0x89] !== 2 && n(0x9a) < 0) bad([0x9a, 0x89], 'ניתוק טעינה בקור: לא פחות מ-0°C, טעינה בקפיאה פוגעת בתאים');
+    }
+    const order = (lo, hi, text) => { if (n(lo) > n(hi)) bad([lo, hi], text); };
+    order(0x8b, 0x8c, 'אזהרת תא גבוה צריכה להיות מתחת לניתוק'); order(0x8e, 0x8d, 'אזהרת תא נמוך צריכה להיות מעל הניתוק');
+    order(0x8f, 0x90, 'אזהרת מתח כולל גבוה צריכה להיות מתחת לניתוק'); order(0x92, 0x91, 'אזהרת מתח כולל נמוך צריכה להיות מעל הניתוק');
+    order(0x93, 0x94, 'אזהרת זרם טעינה צריכה להיות מתחת לניתוק'); order(0x95, 0x96, 'אזהרת זרם פריקה צריכה להיות מתחת לניתוק');
+    order(0x97, 0x98, 'טעינה, חם מדי: האזהרה צריכה להיות מתחת לניתוק'); order(0x9a, 0x99, 'טעינה, קר מדי: האזהרה צריכה להיות מעל הניתוק');
+    order(0x9b, 0x9c, 'פריקה, חם מדי: האזהרה צריכה להיות מתחת לניתוק'); order(0x9e, 0x9d, 'פריקה, קר מדי: האזהרה צריכה להיות מעל הניתוק');
+    order(0x9f, 0xa0, 'הפרש בין תאים: האזהרה צריכה להיות מתחת לניתוק'); order(0xa1, 0xa2, 'הפרש טמפרטורה: האזהרה צריכה להיות מתחת לניתוק');
+    order(0xa3, 0x8c, 'האיזון צריך להתחיל מתחת לניתוק תא גבוה');
+    if (n(0x8d) >= n(0x8b)) bad([0x8d, 0x8b], 'גבול תא נמוך גבוה מגבול תא גבוה');
+    if (n(0x91) >= n(0x8f)) bad([0x91, 0x8f], 'גבול מתח כולל נמוך גבוה מהגבול הגבוה');
+    if (status) {
+      let live = 0; for (let i = 0; i < 32; i++) if (status[i] > 500) live = i + 1;
+      if (cells < live) bad([0x83], 'מחוברים ' + live + ' תאים, אי אפשר להגדיר פחות');
+    }
+    return out;
+  }
+  // Only problems the user's own changes are part of stop a save.
+  const blockers = (base, pending, status) => problems({ ...base, ...pending }, status).filter((p) => p.regs.some((r) => r in pending)).map((p) => p.text);
+
+  const HIGH_LOOSER = [0x8b, 0x8c, 0x8f, 0x90, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x9b, 0x9c, 0x9f, 0xa0, 0xa1, 0xa2], LOW_LOOSER = [0x8d, 0x8e, 0x91, 0x92, 0x99, 0x9a, 0x9d, 0x9e];
+  function loosens(reg, from, to) {
+    const a = toNum(reg, from), b = toNum(reg, to);
+    return (HIGH_LOOSER.includes(reg) && b > a) || (LOW_LOOSER.includes(reg) && b < a);
+  }
+
+  // Tenpower INR21700-40TG: 4.2 V NMC. Currents and capacity depend on the pack, so they are not touched.
+  function template40tg(cells) {
+    const v = { 0x89: 1, 0x81: 3.6, 0x8c: 4.2, 0x8b: 4.1, 0x8e: 2.9, 0x8d: 3, 0x90: cells * 4.2, 0x8f: cells * 4.1, 0x92: cells * 3.1, 0x91: cells * 3.2, 0x98: 50, 0x97: 45, 0x9a: 0, 0x99: 5, 0xa3: 4, 0xa4: 20 };
+    return Object.fromEntries(Object.entries(v).map(([r, x]) => [r, toRaw(+r, x)]));
+  }
+
   // True only for the case the fix is for: charging blocked by a high-cell alarm although no cell is high.
   function canFix(proto, st, se) {
     if (proto !== 'D2' || !st || !se || se[0x89] !== 1) return false;
@@ -175,5 +261,5 @@
     return { software: str(start, n / 2), hardware: str(start + n / 2, n / 2) };
   }
 
-  root.Daly = { PROTOCOLS, crc16, readFrame, writeFrame, FIX, RESTART, faultNames, canFix, a5Probe, Assembler, toRegisters, decodeSettings, decodeStatus, decodeVersion };
+  root.Daly = { PROTOCOLS, crc16, readFrame, writeFrame, EDIT, ORDER, INFO, UNIT, toNum, toRaw, inRange, textOf, blockers, loosens, template40tg, FIX, RESTART, faultNames, canFix, a5Probe, Assembler, toRegisters, decodeSettings, decodeStatus, decodeVersion };
 })(typeof window === 'undefined' ? globalThis : window);

@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Daly BMS</title>
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <main>
@@ -24,16 +24,28 @@
     <button id="yes" class="main">התאים NMC, הכול מנותק, לתקן</button>
     <button id="no">ביטול</button>
   </div>
+  <button id="tpl" hidden>מילוי תבנית: Tenpower 40TG</button>
+  <section id="review" class="card" hidden>
+    <h2>לשמור את השינויים ב-BMS?</h2>
+    <div id="changes"></div>
+    <p><b>נתקו קודם את המטען ואת הצרכנים.</b></p>
+    <button id="confirm" class="main">הכול מנותק, לשמור</button>
+    <button id="back">חזרה לעריכה</button>
+  </section>
   <section id="view" hidden></section>
   <div id="after" hidden>
     <button id="refresh">קריאה מחדש</button>
     <button id="copy">העתקת דוח בדיקה</button>
   </div>
+  <div id="bar" hidden>
+    <button id="save" class="main"></button>
+    <button id="discard">ביטול השינויים</button>
+  </div>
   <pre id="report" class="card" hidden></pre>
-  <p class="sub">גרסה 4</p>
+  <p class="sub">גרסה 5</p>
 </main>
-<script src="daly.js?v=4"></script>
-<script src="samples.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="daly.js?v=5"></script>
+<script src="samples.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>
