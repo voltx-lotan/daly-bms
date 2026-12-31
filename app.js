@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 // Bluefy (iPhone) rejects short numeric UUIDs, so use the full strings everywhere.
 const uuid = (n) => '0000' + n + '-0000-1000-8000-00805f9b34fb';
 const SERVICE = uuid('fff0'), NOTIFY = uuid('fff1'), WRITE = uuid('fff2');
-const VERSION = '6';
+const VERSION = '7';
 let link = null, proto = null, log = [], last = null, step = '', wide = false, pending = {}, editing = null;
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
@@ -105,6 +105,32 @@ async function writeReg(l, reg, value) {
   return ask(l, frame, (b) => { got += (got ? ' ' : '') + hex(b); return got.includes(want); });
 }
 
+// Restarts the BMS and reconnects. Returns whether the BMS confirmed the command.
+async function reboot(l) {
+  link = null;
+  const ok = await writeReg(l, Daly.RESTART, 1).catch((e) => { log.push('! ' + why(e)); return null; });
+  await wait(1000); drop(l.device); await wait(5000);
+  link = await retry(() => attach(l.device), 4);
+  return !!ok;
+}
+
+async function restart() {
+  say('בודק לפני ההפעלה מחדש...'); at('read');
+  const l = link, st = await readBlocks(l, 'D2', Daly.PROTOCOLS.D2.status);
+  if (!st) throw new Error('ה-BMS לא ענה, אז לא הפעלתי אותו מחדש. נסו שוב.');
+  if (Math.abs(Daly.decodeStatus('D2', st).current) >= 1) { await readAll(); say('עדיין זורם זרם בסוללה, אז לא הפעלתי מחדש. נתקו את המטען ואת הצרכנים ונסו שוב.'); return; }
+  say('מפעיל את ה-BMS מחדש, זה לוקח עד חצי דקה...'); at('restart');
+  let ok;
+  try { ok = await reboot(l); } catch (e) { log.push('! ' + why(e)); throw new Error('פקודת ההפעלה מחדש נשלחה, אבל לא הצלחתי להתחבר שוב. הנתונים על המסך ישנים. חכו חצי דקה ולחצו "חיבור ל-BMS".'); }
+  at('read'); await readAll();
+  if (!last.status) return;
+  const s = Daly.decodeStatus('D2', last.status), names = Daly.faultNames('D2', s.faults), se = last.settings;
+  say((ok ? 'ה-BMS אישר את ההפעלה מחדש.' : 'ה-BMS לא אישר את פקודת ההפעלה מחדש, וייתכן שהיא לא בוצעה.')
+    + '\nטעינה: ' + (s.charge ? 'פתוחה' : 'חסומה') + '. פריקה: ' + (s.discharge ? 'פתוחה' : 'חסומה') + '.'
+    + '\nהתראות: ' + (names.length ? names.join(', ') : 'אין') + '.'
+    + (se && se[0x89] === 1 && se[0x81] < 3500 ? '\nאל תטעינו עדיין: ה-BMS מוגדר ל-NMC, אבל מתח הייחוס מתאים ל-LiFePO4. בדקו קודם אילו תאים בסוללה.' : ''));
+}
+
 async function fix() {
   say('בודק שוב לפני התיקון...'); at('read');
   const p = Daly.PROTOCOLS.D2, l = link;
@@ -119,10 +145,7 @@ async function fix() {
   let st = await readBlocks(l, 'D2', p.status);
   if (!st || Daly.canFix('D2', st, now)) {
     say('הערכים נשמרו. מפעיל את ה-BMS מחדש, זה לוקח עד חצי דקה...'); at('restart');
-    link = null;
-    await writeReg(l, Daly.RESTART, 1).catch((e) => log.push('! ' + why(e)));
-    await wait(1000); drop(l.device); await wait(5000);
-    try { link = await retry(() => attach(l.device), 4); } catch (e) { log.push('! ' + why(e)); throw new Error('הערכים נשמרו וה-BMS הופעל מחדש. לחצו שוב על "חיבור ל-BMS" כדי לראות אם הטעינה נפתחה.'); }
+    try { await reboot(l); } catch (e) { log.push('! ' + why(e)); throw new Error('הערכים נשמרו וה-BMS הופעל מחדש. לחצו שוב על "חיבור ל-BMS" כדי לראות אם הטעינה נפתחה.'); }
     at('read');
   }
   await readAll();
@@ -175,6 +198,7 @@ async function readAll() {
 }
 
 const canEdit = () => last && last.proto === 'D2' && last.settings;
+const showRestart = () => { $('restart').hidden = !(link && canEdit()); };
 function redraw() { const y = scrollY; show(last); scrollTo(0, y); }
 function setPending(reg, raw) { if (raw === last.settings[reg]) delete pending[reg]; else pending[reg] = raw; }
 
@@ -224,7 +248,7 @@ function review() {
   stop.forEach((t) => list.append(el('p', 'fault', 'חסום: ' + t)));
   if (!link) list.append(el('p', 'sub', last.name === 'הדגמה' ? 'זו הדגמה, אין לאן לשמור.' : 'ה-BMS לא מחובר. התחברו שוב כדי לשמור.'));
   $('confirm').hidden = stop.length > 0 || !link;
-  $('bar').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true; $('tpl').hidden = true; $('review').hidden = false; scrollTo(0, 0);
+  $('bar').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true; $('restart').hidden = true; $('sure').hidden = true; $('tpl').hidden = true; $('review').hidden = false; scrollTo(0, 0);
 }
 
 function show(d) {
@@ -265,7 +289,7 @@ function show(d) {
     b.onclick = () => { editing = r.reg; redraw(); const i = $('e' + r.reg); i.focus(); if (i.select) i.select(); };
     c.append(b);
   }); }
-  $('tpl').hidden = !canEdit(); drawBar();
+  $('tpl').hidden = !canEdit(); $('sure').hidden = true; showRestart(); drawBar();
 
   $('ask').hidden = true; $('fix').hidden = !(link && Daly.canFix(d.proto, d.status, d.settings));
   v.hidden = false; $('after').hidden = false; $('refresh').hidden = !link;
@@ -290,7 +314,7 @@ $('connect').onclick = () => {
   if (!navigator.bluetooth) return say(/iPhone|iPad/.test(navigator.userAgent) ? 'Safari לא תומך ב-Bluetooth. פתחו את הדף הזה באפליקציה החינמית Bluefy.' : 'הדפדפן הזה לא תומך ב-Bluetooth. פתחו את הדף ב-Chrome.');
   run(async () => {
     if (link) { const old = link; link = null; drop(old.device); }
-    log = []; last = null; $('report').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true; $('tpl').hidden = true; pending = {}; editing = null; $('bar').hidden = true; $('review').hidden = true;
+    log = []; last = null; $('report').hidden = true; $('view').hidden = true; $('fix').hidden = true; $('ask').hidden = true; $('restart').hidden = true; $('sure').hidden = true; $('tpl').hidden = true; pending = {}; editing = null; $('bar').hidden = true; $('review').hidden = true;
     const l = await open();
     say('קורא נתונים...'); at('read');
     try { proto = await detect(l); } catch (e) { drop(l.device); throw e; }
@@ -302,6 +326,13 @@ $('refresh').onclick = () => link ? run(() => { say('קורא נתונים...');
 $('fix').onclick = () => { $('ask').hidden = false; $('fix').hidden = true; };
 $('no').onclick = () => { $('ask').hidden = true; $('fix').hidden = false; };
 $('yes').onclick = () => { $('ask').hidden = true; if (link) run(fix); else say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".'); };
+$('restart').onclick = () => {
+  // Alarm bit 6 of register 0x3d: thermal runaway.
+  $('hot').hidden = !(last.status && last.status[0x3d] & 0x40);
+  $('sure').hidden = false; $('restart').hidden = true;
+};
+$('stay').onclick = () => { $('sure').hidden = true; showRestart(); };
+$('go').onclick = () => { $('sure').hidden = true; if (link) run(restart).then(showRestart); else say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".'); };
 $('tpl').onclick = () => {
   const cells = pending[0x83] || last.settings[0x83], t = Daly.template40tg(cells);
   for (const r of Object.keys(t)) setPending(+r, t[r]);
@@ -311,7 +342,7 @@ $('tpl').onclick = () => {
 };
 $('save').onclick = review;
 $('discard').onclick = () => { pending = {}; editing = null; say(''); redraw(); };
-$('back').onclick = () => { drawBar(); $('tpl').hidden = false; $('fix').hidden = !(link && Daly.canFix(last.proto, last.status, last.settings)); };
+$('back').onclick = () => { drawBar(); showRestart(); $('tpl').hidden = false; $('fix').hidden = !(link && Daly.canFix(last.proto, last.status, last.settings)); };
 $('confirm').onclick = () => { if (!link) return say('ה-BMS לא מחובר. לחצו על "חיבור ל-BMS".'); $('review').hidden = true; $('view').hidden = false; $('tpl').hidden = false; scrollTo(0, 0); run(save).then(drawBar); };
 $('demo').onclick = () => {
   if (link) { const old = link; link = null; drop(old.device); }

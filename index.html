@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Daly BMS</title>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <main>
@@ -23,6 +23,15 @@
     <p><b>נתקו קודם את המטען ואת הצרכנים.</b></p>
     <button id="yes" class="main">התאים NMC, הכול מנותק, לתקן</button>
     <button id="no">ביטול</button>
+  </div>
+  <button id="restart" hidden>הפעלה מחדש של ה-BMS</button>
+  <div id="sure" class="card" hidden>
+    <h2>להפעיל את ה-BMS מחדש?</h2>
+    <p id="hot" class="fault" hidden>יש התראת בריחה תרמית. המשיכו רק אם הסוללה קרה, לא נפוחה, בלי ריח ובלי נזילה.</p>
+    <p>המתח ביציאה ייפסק לרגע. ההגדרות לא משתנות. אחרי ההפעלה הטעינה והפריקה עשויות להיפתח.</p>
+    <p><b>נתקו קודם את המטען ואת הצרכנים.</b></p>
+    <button id="go" class="main">בדקתי, הכול מנותק, להפעיל מחדש</button>
+    <button id="stay">ביטול</button>
   </div>
   <button id="tpl" hidden>מילוי תבנית: Tenpower 40TG</button>
   <section id="review" class="card" hidden>
@@ -42,10 +51,10 @@
     <button id="discard">ביטול השינויים</button>
   </div>
   <pre id="report" class="card" hidden></pre>
-  <p class="sub">גרסה 6</p>
+  <p class="sub">גרסה 7</p>
 </main>
-<script src="daly.js?v=6"></script>
-<script src="samples.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="daly.js?v=7"></script>
+<script src="samples.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
