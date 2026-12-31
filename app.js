@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 // Bluefy (iPhone) rejects short numeric UUIDs, so use the full strings everywhere.
 const uuid = (n) => '0000' + n + '-0000-1000-8000-00805f9b34fb';
 const SERVICE = uuid('fff0'), NOTIFY = uuid('fff1'), WRITE = uuid('fff2');
-const VERSION = '5';
+const VERSION = '6';
 let link = null, proto = null, log = [], last = null, step = '', wide = false, pending = {}, editing = null;
 
 const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, '0')).join(' ');
